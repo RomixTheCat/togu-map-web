@@ -50,29 +50,47 @@ const normalize = (s: string) =>
     .toLowerCase()
     .replace(/[\s№-]/g, '')
     .replaceAll('ё', 'е')
+const roomOrder = new Intl.Collator('ru', { numeric: true })
+const searchIndex = computed(() =>
+  (data.value.filter(f => f.get('kind') === 'rooms') as Room[])
+    .map(room => ({
+      room,
+      number: normalize(room.get('number') || ''),
+      text: normalize([room.get('number'), room.get('name')].join(' ')),
+    }))
+    .sort((a, b) => roomOrder.compare(String(a.room.get('number')), String(b.room.get('number')))),
+)
 const results = computed(() => {
   const q = normalize(query.value)
   if (!q) return []
-  return (
-    data.value.filter(
-      (f) =>
-        f.get('kind') === 'rooms' &&
-        normalize([f.get('number'), f.get('name')].join(' ')).includes(q),
-    ) as Room[]
-  ).sort((a, b) => {
-    const rank = (r: Room) => {
-      const n = normalize(r.get('number') || '')
-      return n === q ? 0 : n.startsWith(q) ? 1 : 2
-    }
-    return (
-      Number(b.get('floor') === floor.value) - Number(a.get('floor') === floor.value) ||
-      rank(a) - rank(b) ||
-      String(a.get('number')).localeCompare(String(b.get('number')), 'ru', {
-        numeric: true,
-      })
-    )
-  })
+  // Preserve numeric order within each floor and match priority.
+  const groups = Array.from({ length: 6 }, (): Room[] => [])
+  for (const { room, number, text } of searchIndex.value) {
+    if (!text.includes(q)) continue
+    const base = room.get('floor') === floor.value ? 0 : 3
+    const rank = number === q ? 0 : number.startsWith(q) ? 1 : 2
+    groups[base + rank].push(room)
+  }
+  return groups.flat()
 })
+
+const batchSize = 24
+const limit = ref(batchSize)
+const resultList = ref<HTMLElement>()
+watch(results, () => {
+  limit.value = batchSize
+  resultList.value?.scrollTo(0, 0)
+})
+function loadMore() {
+  const list = resultList.value
+  if (list && list.scrollTop + list.clientHeight >= list.scrollHeight - 200)
+    limit.value += batchSize
+}
+
+// Mobile keyboards may keep the entire query in composition until submission.
+function onInput(event: Event) {
+  query.value = (event.target as HTMLInputElement).value
+}
 
 const from = shallowRef<Room>()
 const to = shallowRef<Room>()
@@ -248,22 +266,24 @@ onUnmounted(() => {
         <div v-if="!complete" class="bar">
           <Search :size="20" />
           <input
-            v-model="query"
+            :value="query"
+            @input="onInput"
+            @compositionend="onInput"
             :placeholder="placeholder"
             :aria-label="placeholder"
             @focus="
               menu = false;
               selected = undefined
             "
-            @keydown.enter="results[0] && choose(results[0])"
+            @keydown.enter="!$event.isComposing && results[0] && choose(results[0])"
           />
           <button v-if="query" aria-label="Очистить" @click="query = ''">
             <X />
           </button>
         </div>
-        <div v-if="query.trim()" class="results">
+        <div v-if="query.trim()" ref="resultList" class="results" @scroll="loadMore">
           <button
-            v-for="room in results"
+            v-for="room in results.slice(0, limit)"
             :key="room.getId()"
             @click="choose(room)"
           >
@@ -275,7 +295,7 @@ onUnmounted(() => {
             <small>{{ room.get('floor') }} этаж</small>
           </button>
           <p v-if="!results.length">
-            {{ data.length ? 'Ничего не найдено' : 'Нет данных' }}
+            {{ data.length ? 'Ничего не найдено' : failed ? 'Нет данных' : 'Загружаем кабинеты…' }}
           </p>
         </div>
       </section>
